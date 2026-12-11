@@ -1,0 +1,25 @@
+name: Gitleaks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan worktree and all fetched Git refs
+        run: |
+          scan() {
+            docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo:ro" -w /repo \
+              ghcr.io/gitleaks/gitleaks:v8.30.0 "$@" --config .gitleaks.toml --redact
+          }
+          status=0
+          scan dir . || status=$?
+          scan git --log-opts=--all . || status=$?
+          exit "$status"
