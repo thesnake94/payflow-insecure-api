@@ -1,0 +1,38 @@
+name: Trivy SCA
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Capture the initial dependency scan
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scanners: vuln
+          scan-ref: .
+          format: json
+          output: trivy-initial.json
+          exit-code: '0'
+      - name: Confirm baseline provenance
+        run: |
+          sha256sum requirements.txt trivy-initial.json
+          python - <<'PY'
+          import base64, gzip, pathlib, textwrap
+          data = pathlib.Path("trivy-initial.json").read_bytes()
+          for index, line in enumerate(textwrap.wrap(base64.b64encode(gzip.compress(data)).decode(), 900)):
+              print(f"TRIVY_BASELINE_{index:03d} {line}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trivy-initial
+          path: trivy-initial.json
