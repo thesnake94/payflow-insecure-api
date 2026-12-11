@@ -5,8 +5,10 @@ metadata:
   namespace: production
   labels:
     app: payflow-insecure-api
+  annotations:
+    checkov.io/skip1: CKV_K8S_43=Le manifeste pédagogique référence une version explicite. Le digest est fixé lors de la publication de l'image.
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: payflow-insecure-api
@@ -15,13 +17,69 @@ spec:
       labels:
         app: payflow-insecure-api
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: payflow-insecure-api
-          image: ghcr.io/payflow/payflow-insecure-api:latest
+          image: ghcr.io/thesnake94/payflow-insecure-api:1.0.0
+          imagePullPolicy: Always
           ports:
-            - containerPort: 8000
+            - name: http
+              containerPort: 8000
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
           securityContext:
-            privileged: true
-            runAsUser: 0
-            allowPrivilegeEscalation: true
-            readOnlyRootFilesystem: false
+            privileged: false
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: sqlite
+              mountPath: /data
+      volumes:
+        - name: sqlite
+          emptyDir:
+            sizeLimit: 64Mi
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: payflow-isolation
+  namespace: production
+spec:
+  podSelector:
+    matchLabels:
+      app: payflow-insecure-api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: payflow-gateway
+      ports:
+        - port: 8000
+          protocol: TCP
+  egress: []

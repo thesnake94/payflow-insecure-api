@@ -1,0 +1,6 @@
+rules:
+  - id: payflow.cache-md5
+    languages: [python]
+    severity: WARNING
+    message: Review whether the MD5 digest serves a security purpose.
+    pattern: hashlib.md5(...)

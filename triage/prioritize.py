@@ -1,61 +1,74 @@
 #!/usr/bin/env python3
-"""
-PayFlow DevSecOps — Automated SCA Risk Triage Engine (P0 to P4)
-Comparison: Enriched Mock Dataset vs. Real Trivy SCA Output
+"""Compare les constats Trivy initiaux au jeu enrichi de PayFlow."""
 
-Objectives (Track 6):
-1. Load the 12 enriched mock vulnerabilities from `triage/vuln_export.json`.
-2. Parse your real Trivy SCA output (`triage/trivy_initial_report.json` generated via
-   `trivy fs --format json --output triage/trivy_initial_report.json .`,
-   or the SARIF file `triage/trivy_initial_report.sarif`).
-3. Compute the risk score for every finding from both sources:
-   Score = Asset_Context (1..3) * CVSS_Severity (1..3) * Real_Exploitability (0..3)
-4. Classify each finding from P0 to P4 with its target SLA:
-   - P0 (Score >= 18)  -> SLA < 24 Hours
-   - P1 (Score 12..17) -> SLA 7 Days
-   - P2 (Score 6..11)  -> SLA 30 Days
-   - P3 (Score 2..5)   -> SLA 90 Days
-   - P4 (Score 0..1)   -> Closed (False Positive / Unreachable)
-5. Generate the comparative Markdown report `triage/report_p0_p4.md` containing:
-   - Priority distribution comparison (Enriched Mock vs. Real Trivy SCA);
-   - Ranked table for the Mock dataset (`vuln_export.json`);
-   - Ranked table for your real Trivy SCA export.
-"""
-
+import argparse
 import json
+from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 ASSET_CONTEXT_SCORES = {
     "INTERNET_FACING_CRITICAL": 3,
     "INTERNAL_SENSITIVE": 2,
     "INTERNAL_BATCH": 1,
 }
-
-SEVERITY_SCORES = {
-    "CRITICAL": 3,
-    "HIGH": 2,
-    "MEDIUM": 1,
-    "LOW": 1,
-}
-
+SEVERITY_SCORES = {"CRITICAL": 3, "HIGH": 2, "MEDIUM": 1, "LOW": 1, "UNKNOWN": 2}
 EXPLOITABILITY_SCORES = {
     "CISA_KEV_EXPLOITED": 3,
     "PUBLIC_POC": 2,
     "NO_KNOWN_EXPLOIT": 1,
+    "UNASSESSED": 1,
     "UNREACHABLE": 0,
 }
-
-BASE_DIR = Path(__file__).parent
+PRIORITIES = (
+    (18, "P0", "< 24 h", "Remédier immédiatement"),
+    (12, "P1", "7 j", "Corriger cette semaine"),
+    (6, "P2", "30 j", "Planifier la correction"),
+    (2, "P3", "90 j", "Surveiller et corriger"),
+    (0, "P4", "Clôturé / inatteignable", "Documenter le classement"),
+)
+BASE_DIR = Path(__file__).resolve().parent
 MOCK_INPUT_FILE = BASE_DIR / "vuln_export.json"
 TRIVY_JSON_FILE = BASE_DIR / "trivy_initial_report.json"
 TRIVY_SARIF_FILE = BASE_DIR / "trivy_initial_report.sarif"
 OUTPUT_REPORT = BASE_DIR / "report_p0_p4.md"
 
 
-def load_mock_vulnerabilities(path: Path) -> List[Dict[str, Any]]:
-    with path.open("r", encoding="utf-8") as f:
-        return json.load(f)
+def read_json(path: Path) -> Any:
+    with path.open(encoding="utf-8-sig") as source:
+        return json.load(source)
+
+
+def load_mock_vulnerabilities(path: Path) -> list[dict[str, Any]]:
+    return read_json(path)
+
+
+def cvss_score(value: Any) -> float | None:
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    return score if 0 <= score <= 10 else None
+
+
+def trivy_cvss(finding: dict[str, Any]) -> float | None:
+    sources = finding.get("CVSS", {})
+    preferred = [finding.get("SeveritySource"), "nvd", *sorted(sources)]
+    for version in ("V3Score", "V4Score", "V2Score"):
+        for source in preferred:
+            score = cvss_score(sources.get(source, {}).get(version))
+            if score is not None:
+                return score
+    return None
+
+
+def severity_from_cvss(score: float | None, fallback: str = "UNKNOWN") -> str:
+    if score is None:
+        return fallback
+    for threshold, severity in ((9, "CRITICAL"), (7, "HIGH"), (4, "MEDIUM")):
+        if score >= threshold:
+            return severity
+    return "LOW"
 
 
 def parse_trivy_report(
@@ -63,61 +76,148 @@ def parse_trivy_report(
     trivy_sarif_path: Path,
     default_asset: str = "payflow-insecure-api",
     default_context: str = "INTERNET_FACING_CRITICAL",
-) -> List[Dict[str, Any]]:
-    """
-    TODO:
-    Parse the real Trivy SCA report generated in Track 3:
-    - If `trivy_json_path` exists (`trivy fs --format json`), extract for each CVE:
-      `VulnerabilityID`, `PkgName`, `InstalledVersion`, `Severity`, and CVSS v3 score (if available).
-    - Otherwise, if `trivy_sarif_path` exists (SARIF format), extract `ruleId` and severity
-      from `runs[].results[]` and `runs[].tool.driver.rules[]`.
-    - Attach `asset_name = default_asset`, `asset_context = default_context`, and
-      `exploitability = "NO_KNOWN_EXPLOIT"` (or enrich with CISA KEV / reachability metadata).
-    - Return a normalized list matching the schema of `vuln_export.json`.
-    """
-    raise NotImplementedError("Implement parse_trivy_report() to ingest your real Trivy SCA output!")
+) -> list[dict[str, Any]]:
+    def finding(identifier, package, version, severity, cvss, target):
+        return {
+            "cve_id": identifier,
+            "package": package,
+            "installed_version": version,
+            "asset_name": default_asset,
+            "asset_context": default_context,
+            "severity": severity,
+            "cvss_score": cvss,
+            "exploitability": "UNASSESSED",
+            "target": target,
+        }
+
+    if trivy_json_path.is_file():
+        source = read_json(trivy_json_path)
+        if not isinstance(source, dict) or not {"Results", "SchemaVersion"} & source.keys():
+            raise ValueError(f"Export Trivy JSON invalide : {trivy_json_path}")
+        return [
+            finding(
+                vuln["VulnerabilityID"], vuln.get("PkgName"), vuln.get("InstalledVersion"),
+                vuln.get("Severity", "UNKNOWN").upper(), trivy_cvss(vuln), result.get("Target"),
+            )
+            for result in source.get("Results", [])
+            for vuln in result.get("Vulnerabilities", [])
+        ]
+
+    if trivy_sarif_path.is_file():
+        source = read_json(trivy_sarif_path)
+        if not isinstance(source, dict) or "runs" not in source:
+            raise ValueError(f"Export Trivy SARIF invalide : {trivy_sarif_path}")
+        findings = []
+        fallback = {"error": "HIGH", "warning": "MEDIUM", "note": "LOW"}
+        for run in source["runs"]:
+            rules = {rule["id"]: rule for rule in run["tool"]["driver"].get("rules", [])}
+            for result in run.get("results", []):
+                identifier = result.get("ruleId", result.get("rule", {}).get("id"))
+                if not identifier:
+                    continue
+                props = {**rules.get(identifier, {}).get("properties", {}), **result.get("properties", {})}
+                cvss = cvss_score(props.get("security-severity"))
+                level = result.get("level", rules.get(identifier, {}).get("defaultConfiguration", {}).get("level"))
+                severity = severity_from_cvss(cvss, fallback.get(level, "UNKNOWN"))
+                locations = result.get("locations") or [{}]
+                target = locations[0].get("physicalLocation", {}).get("artifactLocation", {}).get("uri")
+                findings.append(finding(identifier, props.get("packageName"), props.get("installedVersion"),
+                                        severity, cvss, target))
+        return findings
+
+    raise FileNotFoundError(f"Export Trivy initial absent : {trivy_json_path} ou {trivy_sarif_path}")
 
 
-def evaluate_vulnerability(vuln: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    TODO:
-    1. Look up ctx_score, sev_score, and exp_score from the lookup tables above.
-    2. Calculate total_score = ctx_score * sev_score * exp_score.
-    3. Assign `priority` (P0..P4), `sla`, and `action` according to the risk matrix.
-    4. Return an enriched dictionary ready for sorting and Markdown reporting.
-    """
-    raise NotImplementedError("Implement evaluate_vulnerability() for Track 6!")
+def evaluate_vulnerability(vuln: dict[str, Any]) -> dict[str, Any]:
+    ctx_score = ASSET_CONTEXT_SCORES[vuln["asset_context"]]
+    sev_score = SEVERITY_SCORES[vuln["severity"]]
+    exp_score = EXPLOITABILITY_SCORES[vuln["exploitability"]]
+    score = ctx_score * sev_score * exp_score
+    for threshold, priority, sla, action in PRIORITIES:
+        if score >= threshold:
+            return {
+                **vuln, "ctx_score": ctx_score, "sev_score": sev_score, "exp_score": exp_score,
+                "score": score, "priority": priority, "sla": sla, "action": action,
+            }
+    raise ValueError(f"Score négatif : {score}")
+
+
+def markdown_cell(value: Any) -> str:
+    return str(value if value is not None else "—").replace("|", r"\|").replace("\n", " ")
+
+
+def ranking_rows(results: list[dict[str, Any]]) -> list[str]:
+    rows = [
+        "| Priorité | SLA | Identifiant | Paquet | Version | Actif / cible | Sévérité | CVSS | Exploitabilité | Score |",
+        "| --- | --- | --- | --- | --- | --- | --- | ---: | --- | ---: |",
+    ]
+    for row in results:
+        target = row.get("target") or row["asset_name"]
+        scores = f'{row["ctx_score"]} × {row["sev_score"]} × {row["exp_score"]} = {row["score"]}'
+        values = (row["priority"], row["sla"], row["cve_id"], row.get("package"),
+                  row.get("installed_version"), target, row["severity"], row.get("cvss_score"),
+                  row["exploitability"], scores)
+        rows.append("| " + " | ".join(map(markdown_cell, values)) + " |")
+    if not results:
+        rows.extend(("", "Aucun constat dans cet export."))
+    return rows
 
 
 def generate_markdown_report(
-    mock_results: List[Dict[str, Any]],
-    trivy_results: List[Dict[str, Any]],
+    mock_results: list[dict[str, Any]],
+    trivy_results: list[dict[str, Any]],
     output_path: Path,
 ) -> None:
-    """
-    TODO:
-    Generate `triage/report_p0_p4.md` containing 3 sections:
-    1. Comparative Summary (P0, P1, P2, P3, P4 counts: Enriched Mock vs. Real Trivy SCA).
-    2. Detailed Ranking — Enriched Mock Dataset (`vuln_export.json`) sorted by descending score.
-    3. Detailed Ranking — Real Trivy SCA Output (`payflow-insecure-api`) sorted by descending score.
-    """
-    raise NotImplementedError("Implement generate_markdown_report() for Track 6!")
+    mock_counts = Counter(row["priority"] for row in mock_results)
+    trivy_counts = Counter(row["priority"] for row in trivy_results)
+    lines = [
+        "# PayFlow — Priorisation P0 à P4",
+        "",
+        "Score = contexte d’actif × sévérité × exploitabilité.",
+        "",
+        "| Priorité | SLA | Mock enrichi | Trivy initial |",
+        "| --- | --- | ---: | ---: |",
+        *[f"| {p} | {sla} | {mock_counts[p]} | {trivy_counts[p]} |" for _, p, sla, _ in PRIORITIES],
+        "",
+        "## Du constat à la priorité",
+        "",
+        "| Métadonnée | Mock | Trivy initial | Traitement |",
+        "| --- | --- | --- | --- |",
+        "| Contexte d’actif | Exposition renseignée | Exposition absente | PayFlow supposé critique et exposé (3) |",
+        "| Exploitation CISA KEV / PoC | Renseignée selon le cas | Aucune validation indépendante | Exploitabilité à qualifier, facteur provisoire de 1 |",
+        "| Atteignabilité | Renseignée selon le cas | Graphe d’appels absent | Confirmer sur le code et les usages avant tout passage à P4 |",
+        "| CVSS | Score renseigné | Facultatif et variable selon la source | Conserver le score disponible et la sévérité scanner |",
+        "",
+        "Une alerte inatteignable du mock prend un facteur de 0, même si son CVSS atteint 10. Les priorités Trivy restent provisoires tant que le contexte et l’exploitabilité sont à confirmer.",
+        "",
+        "## Classement du mock enrichi",
+        "",
+        *ranking_rows(mock_results),
+        "",
+        "## Classement du scan Trivy initial",
+        "",
+        *ranking_rows(trivy_results),
+        "",
+    ]
+    output_path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def rank(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    evaluated = (evaluate_vulnerability(finding) for finding in findings)
+    return sorted(evaluated, key=lambda row: (-row["score"], -(row.get("cvss_score") or 0), row["cve_id"]))
 
 
 def main() -> None:
-    mock_raw = load_mock_vulnerabilities(MOCK_INPUT_FILE)
-    mock_results = [evaluate_vulnerability(v) for v in mock_raw]
-    mock_results.sort(key=lambda r: (r["score"], r.get("cvss_score", 0)), reverse=True)
-
-    trivy_raw = parse_trivy_report(TRIVY_JSON_FILE, TRIVY_SARIF_FILE)
-    trivy_results = [evaluate_vulnerability(v) for v in trivy_raw]
-    trivy_results.sort(key=lambda r: (r["score"], r.get("cvss_score", 0)), reverse=True)
-
-    print(f"\n[Mock]  {len(mock_results)} vulnerabilities triaged.")
-    print(f"[Trivy] {len(trivy_results)} real SCA vulnerabilities triaged.")
-
-    generate_markdown_report(mock_results, trivy_results, OUTPUT_REPORT)
-    print(f"\nComparative report generated successfully: {OUTPUT_REPORT}")
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--mock", type=Path, default=MOCK_INPUT_FILE)
+    cli.add_argument("--json", type=Path, default=TRIVY_JSON_FILE)
+    cli.add_argument("--sarif", type=Path, default=TRIVY_SARIF_FILE)
+    cli.add_argument("--output", type=Path, default=OUTPUT_REPORT)
+    args = cli.parse_args()
+    mock = rank(load_mock_vulnerabilities(args.mock))
+    trivy = rank(parse_trivy_report(args.json, args.sarif))
+    generate_markdown_report(mock, trivy, args.output)
+    print(f"{len(mock)} alertes mock et {len(trivy)} alertes Trivy → {args.output}")
 
 
 if __name__ == "__main__":

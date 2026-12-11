@@ -1,0 +1,11 @@
+title = "PayFlow secret detection"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exact synthetic HMAC fixture used by tests/test_api.py"
+condition = "AND"
+paths = ['''^tests/test_api\.py$''']
+regexTarget = "secret"
+regexes = ['''^sk_test_51PayFlowUnitTestMockKey00000000000000000000000000$''']

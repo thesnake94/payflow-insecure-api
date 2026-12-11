@@ -1,0 +1,23 @@
+name: Semgrep SAST
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    container: semgrep/semgrep:1.168.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Analyze application and enforce the quality gate
+        run: semgrep scan --config p/default --config .semgrep.yml --no-rewrite-rule-ids --metrics=off --error --sarif --output semgrep.sarif app/
+      - name: Publish SARIF to GitHub code scanning
+        if: always() && hashFiles('semgrep.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: semgrep.sarif

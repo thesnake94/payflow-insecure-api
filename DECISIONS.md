@@ -1,38 +1,13 @@
-# 📑 Security Architecture Decisions & Triage Log (`payflow-insecure-api`)
+# PayFlow — Décisions de sécurité
 
-**Author(s):** *(Your Name(s))*  
-**Target Length:** 1 page maximum — concise, factual, and technical.
+**C1 · Secrets.** Les secrets applicatifs viennent de l’environnement. Gitleaks analyse le répertoire et l’historique. Son exception exige simultanément le chemin `tests/test_api.py` et la valeur exacte de la fixture HMAC factice. Le test TruffleHog utilise un jeton de lecture éphémère et un vérificateur local au runner. Actif → HTTP 200, 1 secret vérifié, code 183. Révoqué → HTTP 401, 0 vérifié, code 0. La révocation coupe l’accès. La purge `git-filter-repo` a retiré le fichier `.env` et substitué une configuration sans secrets sur les deux branches. Gitleaks est passé de 5 résultats historiques à 0, TruffleHog à 0 vérifié sur l’historique nettoyé. [Purge et contrôles](https://github.com/thesnake94/payflow-insecure-api/actions/runs/48808491585) [Preuve TruffleHog](https://github.com/thesnake94/payflow-insecure-api/actions/runs/48808394429)
 
----
+**C2 · SAST.** L’identifiant marchand est lié à une requête avec placeholder. Le diagnostic construit sa réponse sans lancer de processus. Les configurations utilisent `safe_load` avec validation du mapping. Le MD5 du chemin `/invoices/{invoice_id}/etag` traite les trois champs publics lus via une requête paramétrée. Le CDN exige 32 caractères hexadécimaux. `usedforsecurity=False` exprime l’usage cache et `nosemgrep: payflow.cache-md5` vise la règle et la ligne concernées.
 
-## 1. Secret Management — Gitleaks, TruffleHog & Revocation
-* **Secrets purged via `git-filter-repo`:** *(list cleaned files/commits in `.env` and `app/config.py`)*
-* **TruffleHog active verification proof (temporary live secret + revocation):** *(document the temporary zero-privilege secret tested, verified detection, immediate revocation, return to `0 verified`, and why revocation always takes priority over history rewriting)*
-* **`.gitleaks.toml` allowlist rationale:** *(justify scoping the allowlist strictly to the test fixture in `tests/test_api.py`)*
+**C3 · SCA.** FastAPI est direct, Starlette transitive. FastAPI 0.109.0 résolvait une Starlette affectée par CVE-2024-47874. Examiner les routes et middlewares pour vérifier l’accès au parseur multipart. Le webhook actuel reçoit un modèle JSON et aucune route PayFlow n’appelle `request.form()` ni ne déclare `Form` ou `File`. La mise à jour corrige tout de même la dépendance. Le scan CI analyse aussi l’environnement résolu pour couvrir les transitives. [Avis Starlette](https://github.com/advisories/GHSA-f96h-pmfr-66vw)
 
----
+**C4 · Image.** Sur le même runner, l’image initiale mesurait 471,1 Mo et tournait avec le UID 0. Elle contenait `sh`, `curl`, `wget`, `nc` et `vim`. L’image Distroless mesurait 29,2 Mo et tournait avec le UID 65532, sans ces outils. Trivy comptait 182 résultats HIGH et 1 CRITICAL corrigeables, puis 0 après durcissement. Le smoke test vérifiait `/health` avec une racine en lecture seule. [Exécution conteneur](https://github.com/thesnake94/payflow-insecure-api/actions/runs/48807453269)
 
-## 2. SAST — False Positive Requalification (`app/main.py`)
-* **Endpoint & Semgrep Rule ID:** *(e.g. `GET /invoices/{invoice_id}/etag` — exact rule ID)*
-* **Source → Sink Analysis & Business Rationale:** *(explain why MD5 is non-cryptographic here, why the ETag contract must be preserved, and how `# nosemgrep` was documented)*
+**C5 · IaC.** Accès public GCS interdit, VPC et Cloud SQL privés, TLS avec certificat client, sauvegardes et récupération à un instant donné. Kubernetes limite les privilèges, les ressources et les flux. L’image de release porte un tag versionné. L’exception Checkov sur le digest est documentée dans le manifeste.
 
----
-
-## 3. SCA — Direct vs. Transitive Dependencies & Reachability
-* **Concrete example from this repository:** *(e.g. `fastapi` → `starlette`, `requests` → `urllib3`)*
-* **Reachability assessment methodology:** *(how to verify whether a vulnerable function is actually reachable at runtime)*
-
----
-
-## 4. Container Hardening — Before vs. After
-| Metric | Initial `Dockerfile` (Vulnerable) | Hardened `Dockerfile` (Multi-Stage / Non-Root) |
-| :--- | :---: | :---: |
-| **Image Size (MB)** | *(fill in)* | *(fill in)* |
-| **Runtime User (`UID`)** | `root (0)` | *(fill in)* |
-| **Shell / `curl` / `nc` Present** | Yes | *(fill in)* |
-| **Trivy `HIGH` / `CRITICAL` CVEs** | *(fill in)* | *(fill in)* |
-
----
-
-## 5. Automated Risk Triage — Real Trivy Export vs. Enriched Mock Dataset
-* **Raw Trivy output vs. P0–P4 Risk Matrix:** *(explain what metadata a raw SCA scanner lacks — asset exposure, CISA KEV status, code reachability — and why a CVSS 9.8/10.0 `UNREACHABLE` CVE drops to `P4` while an actively exploited CVE escalates to `P0`)*
+**C6 · Triage.** L’export brut contient 28 constats, classés provisoirement en 12 P2 et 16 P3. Le mock contient 12 alertes, dont deux P0 et trois P4. Un CVSS de 9,8 ou 10 avec une preuve d’inatteignabilité reçoit un facteur 0. L’exposition et l’exploitation effective restent à qualifier pour les résultats Trivy. [Scan initial](https://github.com/thesnake94/payflow-insecure-api/actions/runs/48805944997) · [Rapport](triage/report_p0_p4.md)

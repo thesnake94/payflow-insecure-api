@@ -1,0 +1,48 @@
+name: Trivy Container
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the hardened image
+        run: docker build --pull -t payflow:ci .
+      - name: Verify the runtime and start the API
+        run: |
+          docker image inspect payflow:ci --format 'size_bytes={{.Size}} user={{.Config.User}}'
+          docker run --rm --entrypoint /usr/bin/python3 payflow:ci -c '
+          import os, shutil
+          assert os.getuid() == 65532 and os.getgid() == 65532
+          for command in ("sh", "bash", "curl", "wget", "nc", "vim"):
+              assert shutil.which(command) is None, command
+          '
+          cid=$(docker run -d -p 127.0.0.1::8000 --read-only \
+            --tmpfs /data:rw,uid=65532,gid=65532,mode=0700 payflow:ci)
+          trap 'docker logs "$cid"; docker rm -f "$cid" >/dev/null' EXIT
+          url="http://$(docker port "$cid" 8000/tcp)/health"
+          curl --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 --fail --silent --show-error "$url"
+      - name: Export SARIF and enforce the image gate
+        uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: image
+          image-ref: payflow:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: 'true'
+          exit-code: '1'
+          format: sarif
+          output: trivy-image.sarif
+      - name: Publish SARIF to GitHub code scanning
+        if: always() && hashFiles('trivy-image.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-image.sarif

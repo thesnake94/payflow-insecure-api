@@ -1,0 +1,24 @@
+name: TruffleHog
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan full Git history for verified secrets
+        uses: trufflesecurity/trufflehog@main
+        with:
+          # The upstream action already enables --fail and --no-update.
+          extra_args: --only-verified
+          head: HEAD
+          version: 3.100.1
+      - name: Verify and revoke an isolated live token
+        run: python3 scripts/verify-live-secret.py
