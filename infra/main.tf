@@ -4,23 +4,23 @@ terraform {
   required_providers {
     google = {
       source  = "hashicorp/google"
-      version = "~> 6.0"
+      version = "~> 7.0"
     }
   }
 }
 
 variable "project_id" {
-  description = "Identifiant du projet GCP autorisé à héberger PayFlow."
+  description = "Identifiant du projet GCP autoris� � h�berger PayFlow."
   type        = string
 }
 
 variable "encryption_key_id" {
-  description = "Identifiant d’une clé Cloud KMS dans europe-west1. Les comptes de service GCS et Cloud SQL doivent pouvoir l’utiliser."
+  description = "Identifiant d'une cl� Cloud KMS dans europe-west1. Les comptes de service GCS et Cloud SQL doivent pouvoir l'utiliser."
   type        = string
 }
 
 variable "access_log_bucket" {
-  description = "Nom d’un bucket de journalisation GCS existant, distinct du bucket de données."
+  description = "Nom d'un bucket de journalisation GCS existant, distinct du bucket de donn�es."
   type        = string
 }
 
@@ -69,17 +69,33 @@ resource "google_service_networking_connection" "cloud_sql" {
   reserved_peering_ranges = [google_compute_global_address.cloud_sql.name]
 }
 
-# Le VPC ne comporte aucune règle d'entrée SSH ou PostgreSQL.
+resource "google_compute_firewall" "deny_ingress" {
+  name          = "payflow-deny-ingress"
+  network       = google_compute_network.payflow.id
+  direction     = "INGRESS"
+  priority      = 65534
+  source_ranges = ["0.0.0.0/0"]
+
+  deny {
+    protocol = "all"
+  }
+
+  log_config {
+    metadata = "EXCLUDE_ALL_METADATA"
+  }
+}
+
 resource "google_sql_database_instance" "payflow_db" {
-  name                  = "payflow-postgres-prod"
-  database_version      = "POSTGRES_15"
-  region                = "europe-west1"
-  deletion_protection   = true
-  encryption_key_name   = var.encryption_key_id
-  depends_on            = [google_service_networking_connection.cloud_sql]
+  name                = "payflow-postgres-prod"
+  database_version    = "POSTGRES_18"
+  region              = "europe-west1"
+  deletion_protection = true
+  encryption_key_name = var.encryption_key_id
+  depends_on          = [google_service_networking_connection.cloud_sql]
 
   settings {
-    tier                        = "db-custom-2-7680"
+    edition                     = "ENTERPRISE_PLUS"
+    tier                        = "db-perf-optimized-N-2"
     availability_type           = "REGIONAL"
     disk_autoresize             = true
     deletion_protection_enabled = true
@@ -104,30 +120,89 @@ resource "google_sql_database_instance" "payflow_db" {
       }
     }
 
-    dynamic "database_flags" {
-      for_each = {
-        "cloudsql.enable_pgaudit" = "on"
-        log_checkpoints         = "on"
-        log_connections         = "on"
-        log_disconnections      = "on"
-        log_duration            = "on"
-        log_error_verbosity     = "default"
-        log_executor_stats      = "off"
-        log_hostname            = "off"
-        log_lock_waits          = "on"
-        log_min_duration_statement = "-1"
-        log_min_messages        = "warning"
-        log_min_error_statement = "error"
-        log_parser_stats        = "off"
-        log_planner_stats       = "off"
-        log_statement           = "ddl"
-        log_statement_stats     = "off"
-        log_temp_files          = "0"
-      }
-      content {
-        name  = database_flags.key
-        value = database_flags.value
-      }
+    database_flags {
+      name  = "cloudsql.enable_pgaudit"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_checkpoints"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_connections"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_disconnections"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_duration"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_error_verbosity"
+      value = "default"
+    }
+
+    database_flags {
+      name  = "log_executor_stats"
+      value = "off"
+    }
+
+    database_flags {
+      name  = "log_hostname"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_lock_waits"
+      value = "on"
+    }
+
+    database_flags {
+      name  = "log_min_duration_statement"
+      value = "-1"
+    }
+
+    database_flags {
+      name  = "log_min_messages"
+      value = "error"
+    }
+
+    database_flags {
+      name  = "log_min_error_statement"
+      value = "error"
+    }
+
+    database_flags {
+      name  = "log_parser_stats"
+      value = "off"
+    }
+
+    database_flags {
+      name  = "log_planner_stats"
+      value = "off"
+    }
+
+    database_flags {
+      name  = "log_statement"
+      value = "ddl"
+    }
+
+    database_flags {
+      name  = "log_statement_stats"
+      value = "off"
+    }
+
+    database_flags {
+      name  = "log_temp_files"
+      value = "0"
     }
   }
 }

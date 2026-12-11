@@ -16,5 +16,6 @@ jobs:
       - name: Scan full Git history for verified secrets
         uses: trufflesecurity/trufflehog@main
         with:
-          extra_args: --only-verified --fail --no-update
+          # The upstream action already enables --fail and --no-update.
+          extra_args: --only-verified
           head: HEAD

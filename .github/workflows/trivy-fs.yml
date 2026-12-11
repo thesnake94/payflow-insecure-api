@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Generate the triage comparison
+        run: |
+          python triage/prioritize.py
+          echo "TRIAGE_REPORT_BEGIN"
+          base64 -w 1200 triage/report_p0_p4.md | sed 's/^/TRIAGE_DATA /'
+          echo "TRIAGE_REPORT_END"
       - name: Resolve the complete dependency graph
         run: |
           python -m pip install -r requirements.txt

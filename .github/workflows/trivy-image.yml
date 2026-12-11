@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Build the hardened image
         run: docker build --pull -t payflow:ci .
@@ -24,12 +25,13 @@ jobs:
           for command in ("sh", "bash", "curl", "wget", "nc", "vim"):
               assert shutil.which(command) is None, command
           '
-          cid=$(docker run --rm -d -p 127.0.0.1::8000 --read-only \
+          cid=$(docker run -d -p 127.0.0.1::8000 --read-only \
             --tmpfs /data:rw,uid=65532,gid=65532,mode=0700 payflow:ci)
-          trap 'docker logs "$cid"; docker stop "$cid"' EXIT
+          trap 'docker logs "$cid"; docker rm -f "$cid" >/dev/null' EXIT
           url="http://$(docker port "$cid" 8000/tcp)/health"
-          curl --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 --fail --silent --show-error "$url"
+          curl --retry 10 --retry-all-errors --retry-delay 1 --max-time 5 --fail --silent --show-error "$url"
       - name: Export SARIF and enforce the image gate
+        id: hardened
         uses: aquasecurity/trivy-action@a9c7b0f06e461e9d4b4d1711f154ee024b8d7ab8 # v0.36.0
         with:
           version: v0.77.0
@@ -46,3 +48,19 @@ jobs:
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-image.sarif
+      - name: Measure the original image
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        run: |
+          baseline_dir="$RUNNER_TEMP/payflow-baseline"
+          mkdir "$baseline_dir"
+          git archive 0f2413f3bf56eef0359a6a1c1d68d2db362a604f | tar -x -C "$baseline_dir"
+          docker build --pull -t payflow:baseline "$baseline_dir"
+          docker image inspect payflow:baseline --format 'BASELINE size_bytes={{.Size}} user={{.Config.User}}'
+          docker run --rm --entrypoint /bin/sh payflow:baseline -c 'id -u; command -v sh curl wget nc vim'
+      - name: Compare original and hardened image CVEs
+        if: always() && hashFiles('trivy-image.sarif') != ''
+        run: |
+          for target in baseline ci; do
+            trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --format json --output "$RUNNER_TEMP/$target.json" "payflow:$target"
+            jq -r --arg target "$target" '[.Results[]?.Vulnerabilities[]?] | group_by(.Severity) | map({(.[0].Severity): length}) | add // {} | "IMAGE_CVES \($target) \(.)"' "$RUNNER_TEMP/$target.json"
+          done
