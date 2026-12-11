@@ -50,9 +50,9 @@ def main() -> None:
                 return
             try:
                 payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                candidate = payload[DETECTOR]["token"]
+                candidate = payload[DETECTOR]["token"][-1]
                 status = authorize(candidate)
-            except (KeyError, TypeError, ValueError):
+            except (IndexError, KeyError, TypeError, ValueError):
                 status = 400
             responses[status] += 1
             self.send_response(status)
