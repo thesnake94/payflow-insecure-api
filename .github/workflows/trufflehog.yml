@@ -19,3 +19,6 @@ jobs:
           # The upstream action already enables --fail and --no-update.
           extra_args: --only-verified
           head: HEAD
+          version: 3.100.1
+      - name: Verify and revoke an isolated live token
+        run: python3 scripts/verify-live-secret.py
